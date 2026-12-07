@@ -18,7 +18,7 @@ http {
         server_name _;
 
         location = /health { default_type text/plain; return 200 'OK'; }
-        location = / { default_type text/html; return 200 '<!doctype html><title>FG TM HOSTING</title><body style="font-family:sans-serif;background:#0b1020;color:#e8ecff;display:grid;place-items:center;height:100vh;margin:0"><div>FG TM HOSTING server is running.</div>'; }
+        location = / { default_type text/html; return 200 '<!doctype html><title>FG TM HOSTING</title><body style="font-family:sans-serif;background:#0b1020;color:#e8ecff;display:grid;place-items:center;height:100vh;margin:0"><div>PRIME HOST server is running. <a style="color:#8ea0ff" href="/cpanel/">Control panel</a></div>'; }
 
         # Private API for the control panel (needs the secret key header)
         location /agent/ {
@@ -26,6 +26,28 @@ http {
             proxy_pass http://127.0.0.1:10001/;
             proxy_read_timeout 60s;
             proxy_set_header X-Host-Key $http_x_host_key;
+        }
+
+        # Control panel (static pages) and its API
+        location = /cpanel { return 301 /cpanel/; }
+        location ^~ /cpanel/ {
+            alias /usr/share/prime-panel/;
+            index cpanel.html;
+            try_files $uri /cpanel.html =404;
+            add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" always;
+            add_header X-Frame-Options DENY always;
+            add_header X-Content-Type-Options nosniff always;
+            add_header Referrer-Policy no-referrer always;
+            add_header Cache-Control "no-cache" always;
+        }
+        location ^~ /cp/ {
+            client_max_body_size 16m;
+            proxy_pass http://127.0.0.1:10001/cp/;
+            proxy_read_timeout 180s;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+            proxy_set_header Authorization $http_authorization;
         }
 
         # Database manager (Adminer)

@@ -1,6 +1,6 @@
 """File operations for one hosting account. Always runs as that account's own unprivileged user
 (started by agent.py), so it can never touch another account's files."""
-import base64, io, json, os, shutil, sys, zipfile
+import base64, io, json, os, re, shutil, subprocess, sys, urllib.request, zipfile
 
 HIDDEN = {'.tmp', '.sessions', '.logs'}
 MAX_READ = 1024 * 1024
@@ -43,6 +43,39 @@ def resolve(root, rel, allow_root=True):
 
 def valid_name(n):
     return bool(n) and len(n) <= 120 and '/' not in n and '\\' not in n and n not in ('.', '..') and '\0' not in n
+
+
+def extract_zip(z, dest_dir, root, quota, strip=0):
+    infos = z.infolist()
+    if len(infos) > 8000:
+        fail('Too many files in the zip (limit 8000)')
+    total = sum(i.file_size for i in infos)
+    if quota and used_bytes(root) + total > quota:
+        fail('Disk quota exceeded')
+    if total > 600 * 1024 * 1024:
+        fail('Zip content is too large')
+    rroot = os.path.realpath(root)
+    count = 0
+    for i in infos:
+        name = i.filename.replace('\\', '/')
+        if strip:
+            name = '/'.join(name.split('/')[strip:])
+        if not name or name.startswith('/') or '..' in name.split('/') or '\0' in name:
+            continue
+        if (i.external_attr >> 16) & 0o170000 == 0o120000:
+            continue
+        target = os.path.realpath(os.path.join(dest_dir, name))
+        rel = target[len(rroot):].lstrip(os.sep).split(os.sep)
+        if not target.startswith(rroot + os.sep) or rel[0] in HIDDEN:
+            continue
+        if i.is_dir() or name.endswith('/'):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with z.open(i) as src, open(target, 'wb') as out:
+            shutil.copyfileobj(src, out, 1024 * 256)
+        count += 1
+    return count
 
 
 def main():
@@ -197,6 +230,109 @@ def main():
                 shutil.copyfileobj(src, out, 1024 * 256)
             count += 1
         print(json.dumps({'ok': True, 'files': count}))
+
+    elif op == 'fetchzip':
+        url = str(req.get('url', ''))
+        if not re.fullmatch(r'https://[A-Za-z0-9.\-]+/[A-Za-z0-9._/\-]{1,100}', url) and not (os.environ.get('FM_ALLOW_HTTP') and url.startswith('http://127.0.0.1')):
+            fail('Download address is not allowed')
+        dest, _ = resolve(root, path, True)
+        os.makedirs(dest, exist_ok=True)
+        tmp = os.path.join(root, '.tmp', 'dl.zip')
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'prime-host'}), timeout=60) as r, open(tmp, 'wb') as out:
+                size = 0
+                while True:
+                    chunk = r.read(262144)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > 60 * 1024 * 1024:
+                        fail('Download is too large')
+                    out.write(chunk)
+            try:
+                z = zipfile.ZipFile(tmp)
+            except Exception:
+                fail('Downloaded file is not a valid zip')
+            count = extract_zip(z, dest, root, quota, int(req.get('strip', 0)))
+        except urllib.error.URLError:
+            fail('Could not download. The server cannot reach that address.')
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        print(json.dumps({'ok': True, 'files': count}))
+
+    elif op == 'git':
+        action, url = req.get('action'), str(req.get('url', ''))
+        full, rel = resolve(root, path, False)
+        env = {'PATH': '/usr/bin:/bin', 'HOME': os.path.join(root, '.tmp'), 'GIT_TERMINAL_PROMPT': '0', 'GIT_CONFIG_NOSYSTEM': '1'}
+        saved = None
+        if action == 'clone':
+            ok_url = re.fullmatch(r'https://(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)/[A-Za-z0-9._\-]+/[A-Za-z0-9._\-]+(\.git)?/?', url) or (os.environ.get('FM_ALLOW_GITFILE') and url.startswith('file:///'))
+            if not ok_url:
+                fail('Use an https link from GitHub, GitLab, Bitbucket or Codeberg')
+            if os.path.isdir(full):
+                ent = os.listdir(full)
+                if ent == ['index.html']:
+                    try:
+                        txt = open(os.path.join(full, 'index.html'), encoding='utf-8', errors='ignore').read(4000)
+                        if 'This site is live' in txt:
+                            saved = txt
+                            os.remove(os.path.join(full, 'index.html'))
+                    except OSError:
+                        pass
+                if os.listdir(full):
+                    fail('Choose a folder that does not exist or is empty')
+                os.rmdir(full)
+            cmd = ['git', 'clone', '--depth', '1', '--no-tags', '--', url, full]
+        elif action == 'pull':
+            if not os.path.isdir(os.path.join(full, '.git')):
+                fail('This folder is not a git repository')
+            cmd = ['git', '-C', full, 'pull', '--ff-only']
+        else:
+            fail('Unknown git action')
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=100, env=env, cwd=root)
+        except subprocess.TimeoutExpired:
+            shutil.rmtree(full, ignore_errors=True) if action == 'clone' else None
+            fail('Git took too long')
+        out = (r.stdout + r.stderr)[-1500:]
+        if r.returncode != 0:
+            if saved is not None:
+                try:
+                    os.makedirs(full, exist_ok=True)
+                    with open(os.path.join(full, 'index.html'), 'w', encoding='utf-8') as f:
+                        f.write(saved)
+                except OSError:
+                    pass
+            fail('Git failed: ' + out.strip().split('\n')[-1][:200])
+        if quota and used_bytes(root) > quota:
+            if action == 'clone':
+                shutil.rmtree(full, ignore_errors=True)
+            fail('Disk quota exceeded')
+        print(json.dumps({'ok': True, 'output': out}))
+
+    elif op == 'du':
+        full, rel = resolve(root, path)
+        if not os.path.isdir(full):
+            fail('Folder not found')
+        rows = []
+        for n in sorted(os.listdir(full)):
+            if not rel and n in HIDDEN:
+                continue
+            p = os.path.join(full, n)
+            if os.path.islink(p):
+                continue
+            if os.path.isdir(p):
+                rows.append({'name': n, 'dir': True, 'bytes': used_bytes(p)})
+            else:
+                try:
+                    rows.append({'name': n, 'dir': False, 'bytes': os.lstat(p).st_size})
+                except OSError:
+                    pass
+        rows.sort(key=lambda r: -r['bytes'])
+        print(json.dumps({'ok': True, 'items': rows[:200], 'total': sum(r['bytes'] for r in rows)}))
 
     elif op == 'usage':
         print(json.dumps({'ok': True, 'bytes': used_bytes(root)}))

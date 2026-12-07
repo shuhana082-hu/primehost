@@ -2,7 +2,7 @@
 Creates real hosting accounts on this server: a Linux user, a PHP-FPM pool, Nginx routes, MariaDB databases.
 The control panel (Cloudflare) talks to it over HTTPS with a secret key. Runs as root; every file operation
 is done by a child process running as the account's own user."""
-import hmac, json, os, pwd, re, resource, secrets, shutil, subprocess, sys, threading, time
+import cpapi, hashlib, hmac, json, os, pwd, re, resource, secrets, shutil, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ.get('HOST_KEY', '')
@@ -240,6 +240,32 @@ def php_block(u, root_expr, script_prefix, split_regex):
 """
 
 
+def site_loc(u, a, s, rel, d):
+    """Path-mode location for a site folder (rel='' for the whole site, else a protected sub folder)."""
+    prefix = f'/s/{s}/' + (rel + '/' if rel else '')
+    dd = d + ('/' + rel if rel else '')
+    auth = ''
+    if rel:
+        auth = f'    auth_basic "Restricted area";\n    auth_basic_user_file {htpasswd_file(u, s, rel)};\n'
+    rx = '^' + re.escape(prefix) + r'(.+?\.php)(/.*)?$'
+    return f"""location ^~ {prefix} {{
+    alias {dd}/;
+    index index.php index.html index.htm;
+{auth}    location ~ /\\.(?!well-known) {{ deny all; }}
+    location ~ {rx} {{
+        {php_block(u, dd, prefix, rx)}    }}
+}}
+"""
+
+
+def htpasswd_file(u, s, rel):
+    return f"{ROOT}/.agent/htpasswd/{u}_{hashlib.sha1((s + '/' + rel).encode()).hexdigest()[:12]}"
+
+
+def redirects_for(a, s):
+    return [r for r in a.get('redirects', []) if r['site'] == s]
+
+
 def nginx_paths_conf(u, a):
     out = []
     for s in a['sites']:
@@ -248,15 +274,14 @@ def nginx_paths_conf(u, a):
             out.append(f"location ^~ /s/{s}/ {{ return 503 'This site is suspended.'; add_header Content-Type text/plain; }}\n"
                        f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
             continue
-        out.append(f"""location = /s/{s} {{ return 301 /s/{s}/; }}
-location ^~ /s/{s}/ {{
-    alias {d}/;
-    index index.php index.html index.htm;
-    location ~ /\\.(?!well-known) {{ deny all; }}
-    location ~ ^/s/{s}/(.+?\\.php)(/.*)?$ {{
-        {php_block(u, d, f'/s/{s}/', f'^/s/{s}/(.+?\\.php)(/.*)?$')}    }}
-}}
-""")
+        out.append(f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
+        for r in redirects_for(a, s):
+            dst = r['dst'] if not r['dst'].startswith('/') else f'/s/{s}' + r['dst']
+            out.append(f"location = /s/{s}{r['src']} {{ return {r['code']} {dst}; }}\n")
+        out.append(site_loc(u, a, s, '', d))
+        for p in a.get('dirpriv', []):
+            if p['site'] == s and os.path.isdir(f"{d}/{p['path']}"):
+                out.append(site_loc(u, a, s, p['path'], d))
     return ''.join(out)
 
 
@@ -266,15 +291,27 @@ def nginx_hosts_conf(u, a):
     out = []
     for s in a['sites']:
         d = site_dir(u, s)
+        reds = ''.join(f"    location = {r['src']} {{ return {r['code']} {r['dst']}; }}\n" for r in redirects_for(a, s))
+        priv = ''
+        for p in a.get('dirpriv', []):
+            if p['site'] == s and os.path.isdir(f"{d}/{p['path']}"):
+                priv += f"""    location ^~ /{p['path']}/ {{
+        auth_basic "Restricted area";
+        auth_basic_user_file {htpasswd_file(u, s, p['path'])};
+        try_files $uri $uri/ =404;
+        location ~ \\.php$ {{
+            {php_block(u, d, '/', '^(.+?\\.php)(/.*)?$')}        }}
+    }}
+"""
         out.append(f"""server {{
     listen {PUBLIC_PORT};
     server_name {s}.{BASE_DOMAIN};
     root {d};
     index index.php index.html index.htm;
-    location / {{ try_files $uri $uri/ =404; }}
+{reds}{priv}    location / {{ try_files $uri $uri/ =404; }}
     location ~ /\\.(?!well-known) {{ deny all; }}
     location ~ \\.php$ {{
-        {php_block(u, d, '/', '^(.+?\\.php)(/.*)?$').replace('$fastcgi_script_name', '$fastcgi_script_name')}    }}
+        {php_block(u, d, '/', '^(.+?\\.php)(/.*)?$')}    }}
 }}
 """)
     return ''.join(out)
@@ -298,6 +335,21 @@ def apply_account(u):
             os.remove(pool)
     else:
         write_atomic(pool, pool_conf(u, a))
+    os.makedirs(f'{ROOT}/.agent/htpasswd', exist_ok=True)
+    os.chmod(f'{ROOT}/.agent', 0o711)
+    os.chmod(f'{ROOT}/.agent/htpasswd', 0o750)
+    try:
+        os.chown(f'{ROOT}/.agent/htpasswd', 0, WWW_GID)
+    except OSError:
+        pass
+    for p in a.get('dirpriv', []):
+        hp = htpasswd_file(u, p['site'], p['path'])
+        write_atomic(hp, ''.join(f'{n}:{h}\n' for n, h in p['users'].items()))
+        os.chmod(hp, 0o640)
+        try:
+            os.chown(hp, 0, WWW_GID)
+        except OSError:
+            pass
     write_atomic(f'{NGX_PATHS}/{unix(u)}.conf', nginx_paths_conf(u, a))
     write_atomic(f'{NGX_HOSTS}/{unix(u)}.conf', nginx_hosts_conf(u, a))
     schedule_reload('fpm')
@@ -342,7 +394,7 @@ def db_sizes(prefix):
 
 
 # ---------- file ops (as the account user) ----------
-def fm(u, op, **kw):
+def fm(u, op, _timeout=30, **kw):
     a = acct(u)
     if a.get('suspended') and op not in ('usage',):
         raise Err('Account is suspended', 403)
@@ -364,7 +416,7 @@ def fm(u, op, **kw):
     with FM_SLOTS:
         try:
             r = subprocess.run([sys.executable, FMWORKER], input=json.dumps(req), capture_output=True, text=True,
-                               timeout=30, preexec_fn=drop if os.geteuid() == 0 else None, cwd='/')
+                               timeout=_timeout, preexec_fn=drop if os.geteuid() == 0 else None, cwd='/')
         except subprocess.TimeoutExpired:
             raise Err('The file operation took too long', 504)
     try:
@@ -383,7 +435,8 @@ def h_account_create(b):
         if u in STATE['accounts']:
             raise Err('Username already exists', 409)
         a = {'uid': alloc_uid(), 'quota_mb': max(1, int(b.get('quota_mb', 1024))), 'max_sites': max(1, int(b.get('max_sites', 1))),
-             'max_dbs': max(0, int(b.get('max_dbs', 0))), 'suspended': False, 'sites': [], 'dbs': [], 'created': int(time.time())}
+             'max_dbs': max(0, int(b.get('max_dbs', 0))), 'suspended': False, 'sites': [], 'dbs': [], 'created': int(time.time()),
+             'plan_name': str(b.get('plan_name', ''))[:40], 'pw': cpapi.hash_pw(b.get('password'))}
         first = v_site(b.get('site'))
         a['sites'].append(first)
         STATE['accounts'][u] = a
@@ -403,7 +456,8 @@ def h_account_ensure(b):
         if u not in STATE['accounts']:
             sites = [v_site(s) for s in (b.get('sites') or [])][:50]
             a = {'uid': alloc_uid(), 'quota_mb': max(1, int(b.get('quota_mb', 1024))), 'max_sites': max(1, int(b.get('max_sites', 1))),
-                 'max_dbs': max(0, int(b.get('max_dbs', 0))), 'suspended': bool(b.get('suspended')), 'sites': sites, 'dbs': [], 'created': int(time.time())}
+                 'max_dbs': max(0, int(b.get('max_dbs', 0))), 'suspended': bool(b.get('suspended')), 'sites': sites, 'dbs': [], 'created': int(time.time()),
+                 'plan_name': str(b.get('plan_name', ''))[:40], 'pw': cpapi.hash_pw(b.get('password'))}
             STATE['accounts'][u] = a
             apply_account(u)
             save_state()
@@ -418,6 +472,8 @@ def h_account_limits(b):
         for k in ('quota_mb', 'max_sites', 'max_dbs'):
             if k in b:
                 a[k] = max(0, int(b[k]))
+        if 'plan_name' in b:
+            a['plan_name'] = str(b['plan_name'])[:40]
         save_state()
     return {'ok': True}
 
@@ -503,7 +559,7 @@ def h_db_create(b):
         except Exception:
             drop_db(db)
             raise
-        a['dbs'].append({'db': db, 'name': n})
+        a['dbs'].append({'db': db, 'name': n, 'pw': pw})
         save_state()
     return {'ok': True, 'db': db, 'user': db, 'password': pw, 'host': 'localhost'}
 
@@ -537,6 +593,10 @@ def h_db_password(b):
             raise Err('Database not found', 404)
         pw = new_password()
         mysql(f"ALTER USER '{db}'@'localhost' IDENTIFIED BY '{pw}'")
+        for d in a['dbs']:
+            if d['db'] == db:
+                d['pw'] = pw
+        save_state()
     return {'ok': True, 'db': db, 'user': db, 'password': pw, 'host': 'localhost'}
 
 
@@ -561,6 +621,9 @@ ROUTES = {
 }
 
 
+cpapi.setup(sys.modules[__name__])
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -580,6 +643,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split('?')[0]
+        if path.startswith('/cp/'):
+            return cpapi.http_post(self, path)
         fn = ROUTES.get(path)
         if not fn:
             return self.reply(404, {'error': 'not found'})
@@ -620,6 +685,7 @@ def main():
             except Exception as e:
                 print('reconcile failed for', u, repr(e), flush=True)
     threading.Thread(target=reload_worker, daemon=True).start()
+    threading.Thread(target=cpapi.monitor_loop, daemon=True).start()
     if not KEY:
         print('WARNING: HOST_KEY is not set. All requests are refused.', flush=True)
     print('agent ready on', PORT, 'root', ROOT, flush=True)
