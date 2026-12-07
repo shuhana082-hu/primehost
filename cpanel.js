@@ -271,6 +271,7 @@ function home() {
 var IMG_RE = /\.(png|jpe?g|gif|webp|svg|ico|bmp)$/i, TXT_RE = /\.(txt|md|html?|css|js|json|php|xml|ini|htaccess|env|yml|yaml|sql|log|csv|conf|htm|svg)$/i;
 function siteUrl(path) {
   var p = path.split('/'); if (!p[0] || ME.sites.indexOf(p[0]) < 0) return '';
+  if (ME.has_base) return 'https://' + p[0] + '.' + ME.base + (p.length > 1 ? '/' + p.slice(1).map(encodeURIComponent).join('/') : '');
   return ME.origin + '/s/' + p.map(encodeURIComponent).join('/');
 }
 function crumbs(path) {
@@ -555,7 +556,7 @@ function wp() {
     api('wp/list').then(function (j) {
       $('#wx').innerHTML = '<form class="card pad" id="wf" style="margin-bottom:16px"><h3 style="margin-bottom:12px">Install WordPress</h3><div class="g2"><div><label class="fl">Website</label><select class="f" name="site">' + ME.sites.map(function (s) { return '<option>' + esc(s) + '</option>'; }).join('') + '</select></div><div><label class="fl">Folder (optional)</label><input class="f" name="dir" placeholder="blog, or leave empty"></div></div><div class="ma" style="justify-content:flex-start"><button class="btn pri">' + ic('wp') + 'Install</button></div><p class="mut sm" style="margin:6px 0 0">Downloads the latest WordPress, creates a database automatically and gives you the setup page. Needs one free database in your plan. Permalinks use the plain format on this hosting.</p></form>' +
         '<div class="card tw"><table class="t"><thead><tr><th>Installations</th><th></th></tr></thead><tbody>' + (j.items.map(function (i) {
-          var base = ME.origin + '/s/' + encodeURIComponent(i.site) + '/' + (i.dir ? encodeURIComponent(i.dir) + '/' : '');
+          var base = (ME.has_base ? 'https://' + i.site + '.' + ME.base + '/' : ME.origin + '/s/' + encodeURIComponent(i.site) + '/') + (i.dir ? encodeURIComponent(i.dir) + '/' : '');
           return '<tr><td><span class="ent f">' + ic('wp') + esc(i.site + (i.dir ? '/' + i.dir : '')) + '</span></td><td class="act"><a class="btn sm" target="_blank" rel="noopener noreferrer" href="' + esc(base) + '">View site</a> <a class="btn sm pri" target="_blank" rel="noopener noreferrer" href="' + esc(base + 'wp-admin/') + '">Admin</a></td></tr>';
         }).join('') || '<tr><td colspan="2" class="empty">No WordPress installations found.</td></tr>') + '</tbody></table></div>';
       $('#wf').onsubmit = function (e) {
@@ -578,8 +579,8 @@ function domains() {
       ME = m;
       $('#mx').innerHTML = '<form class="card pad" id="sf" style="margin-bottom:16px"><h3 style="margin-bottom:10px">Add a website</h3><div class="tb" style="margin:0"><input class="f" name="n" style="max-width:260px" required placeholder="mysite"><button class="btn pri">' + ic('plus') + 'Add</button><span class="mut sm">' + m.sites.length + ' of ' + m.max_sites + ' used</span></div></form>' +
         '<div class="card tw"><table class="t"><thead><tr><th>Website</th><th>Address</th><th></th></tr></thead><tbody>' + m.sites.map(function (s, i) {
-          var u = m.origin + '/s/' + s + '/';
-          return '<tr><td><span class="ent f">' + ic('globe') + esc(s) + '</span></td><td><a target="_blank" rel="noopener noreferrer" href="' + esc(u) + '">' + esc(u.replace(/^https?:\/\//, '')) + '</a>' + (m.has_base ? '<br><a target="_blank" rel="noopener noreferrer" href="https://' + esc(s + '.' + m.base) + '">' + esc(s + '.' + m.base) + '</a>' : '') + '</td><td class="act"><a class="btn sm" href="#/files" data-f="' + esc(s) + '">Files</a> ' + (m.sites.length > 1 ? '<button class="btn sm danger" data-del="' + esc(s) + '">' + ic('trash') + '</button>' : '') + '</td></tr>';
+          var u = m.has_base ? 'https://' + s + '.' + m.base + '/' : m.origin + '/s/' + s + '/';
+          return '<tr><td><span class="ent f">' + ic('globe') + esc(s) + '</span></td><td><a target="_blank" rel="noopener noreferrer" href="' + esc(u) + '">' + esc(u.replace(/^https?:\/\//, '')) + '</a>' + '</td><td class="act"><a class="btn sm" href="#/files" data-f="' + esc(s) + '">Files</a> ' + (m.sites.length > 1 ? '<button class="btn sm danger" data-del="' + esc(s) + '">' + ic('trash') + '</button>' : '') + '</td></tr>';
         }).join('') + '</tbody></table></div><div class="note" style="margin-top:14px">Want your own domain name (for example mybrand.com)? Domain registration and connecting it is done by the PRIME HOST team. Open a support ticket from your dashboard.</div>';
       $('#sf').onsubmit = function (e) { e.preventDefault(); busy($('button', e.target), api('site/create', { name: e.target.n.value.trim().toLowerCase() })).then(function () { toast('Website added', 'ok'); load(); }).catch(fail); };
     }).catch(fail);

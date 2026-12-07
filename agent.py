@@ -235,6 +235,8 @@ def php_block(u, root_expr, script_prefix, split_regex):
         fastcgi_param SCRIPT_NAME {script_prefix}$fastcgi_script_name;
         fastcgi_param PATH_INFO $fastcgi_path_info;
         fastcgi_param DOCUMENT_ROOT {root_expr};
+        fastcgi_param HTTPS $fwd_https;
+        fastcgi_param REQUEST_SCHEME $fwd_scheme;
         fastcgi_pass unix:{FPM_SOCK_DIR}/{n}.sock;
         fastcgi_read_timeout 35s;
 """

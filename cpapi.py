@@ -222,7 +222,7 @@ def c_me(u, b, ctx):
     prev = a.get('prev') or a.get('cur') or {}
     first = a['sites'][0] if a['sites'] else ''
     return {'ok': True, 'username': u, 'plan_name': a.get('plan_name') or 'Hosting', 'suspended': bool(a.get('suspended')),
-            'primary': f"{ctx['origin'].split('://')[1]}/s/{first}/", 'primary_url': f"{ctx['origin']}/s/{first}/",
+            'primary': (f"{first}.{A.BASE_DOMAIN}" if A.BASE_DOMAIN else f"{ctx['origin'].split('://')[1]}/s/{first}/"), 'primary_url': (f"https://{first}.{A.BASE_DOMAIN}/" if A.BASE_DOMAIN else f"{ctx['origin']}/s/{first}/"),
             'ssl': ctx['origin'].startswith('https'), 'shared_ip': _public_ip(), 'home': A.home(u),
             'last_ip': prev.get('ip', '-'), 'last_t': prev.get('t', 0), 'theme': 'Prime Jupiter',
             'server': {'php': _ver('php -v'), 'db': _ver('mariadbd --version'), 'nginx': _ver('nginx -v'), 'os': 'Ubuntu 24.04'},
@@ -477,7 +477,12 @@ def c_wp_install(u, b, ctx):
     r = A.h_db_create({'username': u, 'name': 'wp' + secrets.token_hex(2)})
     keys = ('AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT')
     salts = '\n'.join(f"define('{k}', '{secrets.token_hex(32)}');" for k in keys)
+    wpurl = (f"https://{s}.{A.BASE_DOMAIN}/" if A.BASE_DOMAIN else f"{ctx['origin']}/s/{s}/") + (d if d else '')
+    wpurl = wpurl.rstrip('/')
     cfg = f"""<?php
+if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {{ $_SERVER['HTTPS'] = 'on'; }}
+define('WP_HOME', '{wpurl}');
+define('WP_SITEURL', '{wpurl}');
 define('DB_NAME', '{r['db']}');
 define('DB_USER', '{r['user']}');
 define('DB_PASSWORD', '{r['password']}');
@@ -493,7 +498,7 @@ if ( ! defined('ABSPATH') ) {{ define('ABSPATH', __DIR__ . '/'); }}
 require_once ABSPATH . 'wp-settings.php';
 """
     A.fm(u, 'write', path=f'{base}/wp-config.php', content=cfg)
-    return {'ok': True, 'url': f"{ctx['origin']}/s/{s}/{d + '/' if d else ''}wp-admin/install.php", 'db': r['db']}
+    return {'ok': True, 'url': (f"https://{s}.{A.BASE_DOMAIN}/" if A.BASE_DOMAIN else f"{ctx['origin']}/s/{s}/") + f"{d + '/' if d else ''}wp-admin/install.php", 'db': r['db']}
 
 
 # ---------- git ----------
@@ -607,7 +612,7 @@ def c_seo(u, b, ctx):
 @api('seo/generate')
 def c_seo_gen(u, b, ctx):
     s = S(u, b)
-    base = f"{ctx['origin']}/s/{s}/"
+    base = f"https://{s}.{A.BASE_DOMAIN}/" if A.BASE_DOMAIN else f"{ctx['origin']}/s/{s}/"
     pages = []
 
     def walk(rel, depth):

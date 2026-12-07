@@ -4,6 +4,9 @@ pid /run/nginx.pid;
 error_log /dev/stderr warn;
 events { worker_connections 512; }
 http {
+    # Render terminates HTTPS; tell PHP when the visitor used https
+    map $http_x_forwarded_proto $fwd_https { default off; https on; }
+    map $http_x_forwarded_proto $fwd_scheme { default http; https https; }
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
     access_log off;
