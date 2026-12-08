@@ -276,6 +276,10 @@ def nginx_paths_conf(u, a):
             out.append(f"location ^~ /s/{s}/ {{ return 503 'This site is suspended.'; add_header Content-Type text/plain; }}\n"
                        f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
             continue
+        if a.get('fw', {}).get(s) and BASE_DOMAIN:
+            out.append(f"location ^~ /s/{s}/ {{ default_type text/plain; return 404 'This site runs at https://{s}.{BASE_DOMAIN}/'; }}\n"
+                       f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
+            continue
         out.append(f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
         for r in redirects_for(a, s):
             dst = r['dst'] if not r['dst'].startswith('/') else f'/s/{s}' + r['dst']
@@ -293,6 +297,22 @@ def nginx_hosts_conf(u, a):
     out = []
     for s in a['sites']:
         d = site_dir(u, s)
+        if a.get('fw', {}).get(s):
+            pub = d + '/public'
+            out.append(f"""server {{
+    listen {PUBLIC_PORT};
+    listen 127.0.0.1:10002;
+    server_name {s}.{BASE_DOMAIN};
+    root {pub};
+    index index.php index.html;
+    client_max_body_size 40m;
+    location / {{ try_files $uri $uri/ /index.php?$query_string; }}
+    location ~ /\\.(?!well-known) {{ deny all; }}
+    location ~ \\.php$ {{
+        {php_block(u, pub, '/', '^(.+?\\.php)(/.*)?$')}    }}
+}}
+""")
+            continue
         reds = ''.join(f"    location = {r['src']} {{ return {r['code']} {r['dst']}; }}\n" for r in redirects_for(a, s))
         priv = ''
         for p in a.get('dirpriv', []):
@@ -533,6 +553,7 @@ def h_site_delete(b):
         if len(a['sites']) <= 1:
             raise Err('You cannot delete your last site')
         a['sites'].remove(n)
+        a.get('fw', {}).pop(n, None)
         shutil.rmtree(site_dir(u, n), ignore_errors=True)
         apply_account(u)
         save_state()

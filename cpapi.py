@@ -228,7 +228,7 @@ def c_me(u, b, ctx):
             'server': {'php': _ver('php -v'), 'db': _ver('mariadbd --version'), 'nginx': _ver('nginx -v'), 'os': 'Ubuntu 24.04'},
             'sites': a['sites'], 'max_sites': a['max_sites'], 'dbs': len(a['dbs']), 'max_dbs': a['max_dbs'],
             'disk_bytes': c[1], 'quota_mb': a['quota_mb'], 'db_bytes': c[2], 'origin': ctx['origin'],
-            'has_base': bool(A.BASE_DOMAIN), 'base': A.BASE_DOMAIN}
+            'has_base': bool(A.BASE_DOMAIN), 'base': A.BASE_DOMAIN, 'fw': a.get('fw', {})}
 
 
 @api('password')
@@ -270,6 +270,31 @@ def c_site_delete(u, b, ctx):
         A.apply_account(u)
         A.save_state()
     return r
+
+
+@api('site/mode')
+def c_site_mode(u, b, ctx):
+    s = S(u, b)
+    mode = b.get('mode')
+    if mode not in ('standard', 'laravel'):
+        raise A.Err('Unknown mode')
+    if mode == 'laravel' and not A.BASE_DOMAIN:
+        raise A.Err('Laravel mode needs the name.domain address, which is not enabled on this server', 400)
+    if mode == 'laravel':
+        try:
+            A.fm(u, 'list', path=f'{s}/public')
+        except A.Err:
+            A.fm(u, 'mkdir', path=f'{s}/public')
+    with A.LOCK:
+        a = A.acct(u)
+        fw = a.setdefault('fw', {})
+        if mode == 'laravel':
+            fw[s] = 'laravel'
+        else:
+            fw.pop(s, None)
+        A.apply_account(u)
+        A.save_state()
+    return {'ok': True, 'mode': mode}
 
 
 # ---------- databases ----------

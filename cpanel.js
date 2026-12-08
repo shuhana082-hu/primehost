@@ -602,13 +602,21 @@ function domains() {
     api('me').then(function (m) {
       ME = m;
       $('#mx').innerHTML = '<form class="card pad" id="sf" style="margin-bottom:16px"><h3 style="margin-bottom:10px">Add a website</h3><div class="tb" style="margin:0"><input class="f" name="n" style="max-width:260px" required placeholder="mysite"><button class="btn pri">' + ic('plus') + 'Add</button><span class="mut sm">' + m.sites.length + ' of ' + m.max_sites + ' used</span></div></form>' +
-        '<div class="card tw"><table class="t"><thead><tr><th>Website</th><th>Address</th><th></th></tr></thead><tbody>' + m.sites.map(function (s, i) {
+        '<div class="card tw"><table class="t"><thead><tr><th>Website</th><th>Address</th><th>Type</th><th></th></tr></thead><tbody>' + m.sites.map(function (s, i) {
           var u = m.has_base ? 'https://' + s + '.' + m.base + '/' : m.origin + '/s/' + s + '/';
-          return '<tr><td><span class="ent f">' + ic('globe') + esc(s) + '</span></td><td><a target="_blank" rel="noopener noreferrer" href="' + esc(u) + '">' + esc(u.replace(/^https?:\/\//, '')) + '</a>' + '</td><td class="act"><a class="btn sm" href="#/files" data-f="' + esc(s) + '">Files</a> ' + (m.sites.length > 1 ? '<button class="btn sm danger" data-del="' + esc(s) + '">' + ic('trash') + '</button>' : '') + '</td></tr>';
+          return '<tr><td><span class="ent f">' + ic('globe') + esc(s) + '</span></td><td><a target="_blank" rel="noopener noreferrer" href="' + esc(u) + '">' + esc(u.replace(/^https?:\/\//, '')) + '</a>' + '</td><td>' + (m.has_base ? '<select class="f" data-md="' + esc(s) + '" style="min-width:130px"><option value="standard"' + (m.fw && m.fw[s] ? '' : ' selected') + '>Standard</option><option value="laravel"' + (m.fw && m.fw[s] ? ' selected' : '') + '>Laravel</option></select>' : '<span class="mut sm">Standard</span>') + '</td><td class="act"><a class="btn sm" href="#/files" data-f="' + esc(s) + '">Files</a> ' + (m.sites.length > 1 ? '<button class="btn sm danger" data-del="' + esc(s) + '">' + ic('trash') + '</button>' : '') + '</td></tr>';
         }).join('') + '</tbody></table></div><div class="note" style="margin-top:14px">Want your own domain name (for example mybrand.com)? Domain registration and connecting it is done by the PRIME HOST team. Open a support ticket from your dashboard.</div>';
       $('#sf').onsubmit = function (e) { e.preventDefault(); busy($('button', e.target), api('site/create', { name: e.target.n.value.trim().toLowerCase() })).then(function () { toast('Website added', 'ok'); load(); }).catch(fail); };
     }).catch(fail);
   }
+  pg.onchange = function (e) {
+    var m = e.target.closest('[data-md]'); if (!m) return;
+    var mode = m.value;
+    (mode === 'laravel' ? confirmBox('Laravel mode serves the "public" folder of this website and sends every address to index.php. Upload your project (with its vendor folder) to this website folder first. Turn it on?', 'Turn on') : Promise.resolve(true)).then(function (y) {
+      if (!y) return load();
+      api('site/mode', { site: m.getAttribute('data-md'), mode: mode }).then(function () { toast(mode === 'laravel' ? 'Laravel mode is on' : 'Standard mode is on', 'ok'); load(); }).catch(function (er) { fail(er); load(); });
+    });
+  };
   pg.onclick = function (e) {
     var f = e.target.closest('[data-f]'); if (f) { FM.path = f.getAttribute('data-f'); return; }
     var b = e.target.closest('[data-del]'); if (!b) return;
