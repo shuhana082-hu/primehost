@@ -300,7 +300,7 @@ function files() {
     $('#fx').innerHTML = '<div class="tb"><button class="btn" data-up ' + (path ? '' : 'disabled') + '>' + ic('up') + 'Up</button><button class="btn" data-nf>' + ic('file') + 'New File</button><button class="btn" data-nd>' + ic('folder') + 'New Folder</button>' +
       '<button class="btn pri" data-upl>' + ic('upload') + 'Upload</button><button class="btn" data-rf>' + ic('refresh') + '</button>' + (su ? '<a class="btn" target="_blank" rel="noopener noreferrer" href="' + esc(su + '/') + '">' + ic('ext') + 'Open in browser</a>' : '') + '</div>' +
       '<div class="bc">' + crumbs(path) + '</div><div class="card tw"><table class="t"><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>' + (rows || '<tr><td colspan="4" class="empty">This folder is empty.</td></tr>') + '</tbody></table></div>' +
-      '<p class="mut sm" style="margin-top:10px">Uploads up to 6 MB each. For bigger sites upload a .zip and use Extract, or use Git Version Control. Each website lives in its own folder.</p>';
+      '<p class="mut sm" style="margin-top:10px">Files up to 400 MB can be uploaded (large files are sent in parts). For a big site upload a .zip, then press Extract next to it. Git Version Control also works. Each website lives in its own folder.</p>';
   }
   pg.onclick = function (e) {
     var b = e.target.closest('[data-go],[data-up],[data-nf],[data-nd],[data-upl],[data-rf],[data-ed],[data-uz],[data-dl],[data-rn],[data-del]'); if (!b) return;
@@ -320,14 +320,38 @@ function files() {
   };
   load(FM.path);
 }
+var BIGMAX = 400 * 1048576, CHUNK = 3 * 1048576;
+function uploadBig(f, path, name, prog) {
+  var uid = ''; for (var k = 0; k < 16; k++) uid += Math.floor(Math.random() * 16).toString(16);
+  var n = Math.max(1, Math.ceil(f.size / CHUNK)), i = 0;
+  function one(tries) {
+    var off = i * CHUNK;
+    return readB64(f.slice(off, off + CHUNK)).then(function (b) {
+      return api('fm/chunk', { path: path, name: name, b64: b, uid: uid, index: i, offset: off, last: i === n - 1 });
+    }).catch(function (e) {
+      if (tries > 0 && e && e.message !== 'auth' && /Server error|Failed to fetch|NetworkError|Load failed/i.test(e.message || '')) return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return one(tries - 1); });
+      throw e;
+    });
+  }
+  function next() {
+    if (i >= n) return Promise.resolve();
+    return one(3).then(function () { i++; if (prog) prog(Math.min(100, Math.round(i * 100 / n))); return next(); });
+  }
+  return next();
+}
+function progToast(label) {
+  var t = document.createElement('div'); t.className = 'toast'; t.textContent = label; document.body.appendChild(t);
+  return { set: function (p) { t.textContent = label + ' ' + p + '%'; }, done: function () { t.remove(); } };
+}
 function uploadMany(fl, path, done) {
   var i = 0, ok = 0;
   (function next() {
     if (i >= fl.length) { toast('Uploaded ' + ok + ' file(s)', ok ? 'ok' : 'bad'); return done && done(); }
     var f = fl[i++];
-    if (f.size > 6 * 1048576) { toast(f.name + ' is larger than 6 MB', 'bad'); return next(); }
-    toast('Uploading ' + f.name + '...');
-    readB64(f).then(function (b) { return api('fm/upload', { path: path, name: f.name, b64: b }); }).then(function () { ok++; next(); }).catch(function (e) { fail(e); next(); });
+    if (f.size > BIGMAX) { toast(f.name + ' is larger than 400 MB', 'bad'); return next(); }
+    var pt = progToast('Uploading ' + f.name + ' 0%');
+    pt.set(0);
+    uploadBig(f, path, f.name, function (p) { pt.set(p); }).then(function () { pt.done(); ok++; next(); }).catch(function (e) { pt.done(); fail(e); next(); });
   })();
 }
 function editFile(path) {
@@ -414,9 +438,9 @@ function restoreUI(host, onDone) {
     if (b.hasAttribute('data-rf')) {
       var tgt = $('#rt', host).value.trim().replace(/^\/+|\/+$/g, '');
       pickFiles('.zip', false).then(function (fl) {
-        var f = fl[0]; if (!f) return; if (f.size > 6 * 1048576) return toast('Zip must be 6 MB or smaller', 'bad');
-        var name = 'restore-' + Date.now() + '.zip';
-        readB64(f).then(function (b64) { return api('fm/upload', { path: tgt, name: name, b64: b64 }); })
+        var f = fl[0]; if (!f) return; if (f.size > BIGMAX) return toast('Zip must be 400 MB or smaller', 'bad');
+        var name = 'restore-' + Date.now() + '.zip', pt = progToast('Uploading');
+        uploadBig(f, tgt, name, function (p) { pt.set(p); }).then(function () { pt.done(); toast('Extracting...'); })
           .then(function () { return api('fm/unzip', { path: (tgt ? tgt + '/' : '') + name }); })
           .then(function (j) { return api('fm/delete', { path: (tgt ? tgt + '/' : '') + name }).then(function () { toast('Restored ' + j.files + ' files', 'ok'); onDone && onDone(); }); }).catch(fail);
       });

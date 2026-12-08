@@ -5,6 +5,7 @@ import base64, io, json, os, re, shutil, subprocess, sys, urllib.request, zipfil
 HIDDEN = {'.tmp', '.sessions', '.logs'}
 MAX_READ = 1024 * 1024
 MAX_UP = 8 * 1024 * 1024
+MAX_BIG = 400 * 1024 * 1024
 
 
 def fail(msg):
@@ -47,12 +48,12 @@ def valid_name(n):
 
 def extract_zip(z, dest_dir, root, quota, strip=0):
     infos = z.infolist()
-    if len(infos) > 8000:
-        fail('Too many files in the zip (limit 8000)')
+    if len(infos) > 30000:
+        fail('Too many files in the zip (limit 30000)')
     total = sum(i.file_size for i in infos)
     if quota and used_bytes(root) + total > quota:
         fail('Disk quota exceeded')
-    if total > 600 * 1024 * 1024:
+    if total > 2 * 1024 * 1024 * 1024:
         fail('Zip content is too large')
     rroot = os.path.realpath(root)
     count = 0
@@ -182,6 +183,50 @@ def main():
             f.write(data)
         print(json.dumps({'ok': True}))
 
+    elif op == 'chunk':
+        name = req.get('name', '')
+        if not valid_name(name):
+            fail('Invalid file name')
+        dfull, rel = resolve(root, path)
+        if not os.path.isdir(dfull):
+            fail('Folder not found')
+        uid_ = str(req.get('uid', ''))
+        if not re.fullmatch(r'[a-f0-9]{8,32}', uid_):
+            fail('Bad upload id')
+        idx = int(req.get('index', 0))
+        offset = int(req.get('offset', 0))
+        data = base64.b64decode(req.get('b64', ''), validate=False)
+        if len(data) > MAX_UP:
+            fail('Chunk is too large')
+        tmpd = os.path.join(root, '.tmp')
+        os.makedirs(tmpd, exist_ok=True)
+        part = os.path.join(tmpd, 'up-' + uid_ + '.part')
+        if idx == 0:
+            open(part, 'wb').close()
+        elif not os.path.isfile(part):
+            fail('Upload was interrupted. Please upload again.')
+        cur = os.path.getsize(part)
+        if cur > offset:
+            os.truncate(part, offset)
+            cur = offset
+        if cur != offset:
+            fail('Upload was interrupted. Please upload again.')
+        if cur + len(data) > MAX_BIG:
+            os.remove(part)
+            fail('File is too large (limit 400 MB)')
+        if quota and used_bytes(root) + len(data) > quota:
+            os.remove(part)
+            fail('Disk quota exceeded')
+        with open(part, 'ab') as f:
+            f.write(data)
+        if req.get('last'):
+            dest = os.path.join(dfull, name)
+            if os.path.islink(dest) or os.path.isdir(dest):
+                os.remove(part)
+                fail('Cannot overwrite this item')
+            os.replace(part, dest)
+        print(json.dumps({'ok': True}))
+
     elif op == 'download':
         full, rel = resolve(root, path, False)
         if not os.path.isfile(full) or os.path.islink(full):
@@ -203,13 +248,13 @@ def main():
         except Exception:
             fail('This zip file is damaged')
         infos = z.infolist()
-        if len(infos) > 5000:
-            fail('Too many files in the zip (limit 5000)')
+        if len(infos) > 30000:
+            fail('Too many files in the zip (limit 30000)')
         for i in infos:
             total += i.file_size
         if quota and base_used + total > quota:
             fail('Disk quota exceeded')
-        if total > 600 * 1024 * 1024:
+        if total > 2 * 1024 * 1024 * 1024:
             fail('Zip content is too large')
         rroot = os.path.realpath(root)
         count = 0

@@ -307,6 +307,7 @@ def nginx_hosts_conf(u, a):
 """
         out.append(f"""server {{
     listen {PUBLIC_PORT};
+    listen 127.0.0.1:10002;
     server_name {s}.{BASE_DOMAIN};
     root {d};
     index index.php index.html index.htm;
@@ -410,9 +411,9 @@ def fm(u, op, _timeout=30, **kw):
         os.setgid(gid)
         os.setuid(uid)
         resource.setrlimit(resource.RLIMIT_AS, (768 * 1024 * 1024, 768 * 1024 * 1024))
-        resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+        resource.setrlimit(resource.RLIMIT_CPU, (240, 240))
         resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (2048 * 1024 * 1024, 2048 * 1024 * 1024))
         os.umask(0o022)
 
     with FM_SLOTS:
@@ -618,7 +619,7 @@ ROUTES = {
     '/fm/list': fm_handler('list', ['path']), '/fm/read': fm_handler('read', ['path']),
     '/fm/write': fm_handler('write', ['path', 'content']), '/fm/mkdir': fm_handler('mkdir', ['path']),
     '/fm/delete': fm_handler('delete', ['path']), '/fm/rename': fm_handler('rename', ['path', 'new_name']),
-    '/fm/upload': fm_handler('upload', ['path', 'name', 'b64']), '/fm/download': fm_handler('download', ['path']),
+    '/fm/upload': fm_handler('upload', ['path', 'name', 'b64']), '/fm/chunk': fm_handler('chunk', ['path', 'name', 'b64', 'uid', 'index', 'offset', 'last']), '/fm/download': fm_handler('download', ['path']),
     '/fm/unzip': fm_handler('unzip', ['path']), '/fm/logs': fm_handler('logs', []), '/fm/backup': fm_handler('backup', []),
 }
 

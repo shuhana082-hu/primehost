@@ -249,9 +249,9 @@ def _fm(op, fields, timeout=30):
 
 
 for _n, _f in (('list', ['path']), ('read', ['path']), ('write', ['path', 'content']), ('mkdir', ['path']), ('delete', ['path']),
-               ('rename', ['path', 'new_name']), ('upload', ['path', 'name', 'b64']), ('download', ['path']), ('unzip', ['path']),
+               ('rename', ['path', 'new_name']), ('upload', ['path', 'name', 'b64']), ('chunk', ['path', 'name', 'b64', 'uid', 'index', 'offset', 'last']), ('download', ['path']), ('unzip', ['path']),
                ('du', ['path']), ('logs', []), ('backup', [])):
-    HANDLERS['fm/' + _n] = _fm(_n, _f, 60 if _n in ('backup', 'unzip', 'du') else 30)
+    HANDLERS['fm/' + _n] = _fm(_n, _f, 290 if _n == 'unzip' else 60 if _n in ('backup', 'du') else 40)
 
 
 # ---------- sites ----------
