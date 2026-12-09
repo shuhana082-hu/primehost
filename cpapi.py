@@ -276,9 +276,9 @@ def c_site_delete(u, b, ctx):
 def c_site_mode(u, b, ctx):
     s = S(u, b)
     mode = b.get('mode')
-    if mode not in ('standard', 'laravel'):
+    if mode not in ('standard', 'laravel', 'root'):
         raise A.Err('Unknown mode')
-    if mode == 'laravel' and not A.BASE_DOMAIN:
+    if mode != 'standard' and not A.BASE_DOMAIN:
         raise A.Err('Laravel mode needs the name.domain address, which is not enabled on this server', 400)
     if mode == 'laravel':
         try:
@@ -290,6 +290,8 @@ def c_site_mode(u, b, ctx):
         fw = a.setdefault('fw', {})
         if mode == 'laravel':
             fw[s] = 'laravel'
+        elif mode == 'root':
+            fw[s] = 'root'
         else:
             fw.pop(s, None)
         A.apply_account(u)

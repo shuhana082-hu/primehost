@@ -300,8 +300,21 @@ def nginx_hosts_conf(u, a):
     out = []
     for s in a['sites']:
         d = site_dir(u, s)
-        if a.get('fw', {}).get(s):
-            pub = d + '/public'
+        fwm = a.get('fw', {}).get(s)
+        if fwm:
+            pub = d + '/public' if fwm == 'laravel' else d
+            block = ''
+            if fwm == 'root':
+                block = (r"    location ~* ^/(app|system|writable|vendor|routes|tests|database|storage|bootstrap|config|resources|node_modules|\.git)(/|$) { return 404; }" + "\n"
+                         "    location ~ ^/(composer\\.(json|lock)|artisan|spark|phpunit\\.xml.*|package(-lock)?\\.json)$ { return 404; }\n")
+                php = f"""    location = /index.php {{
+        {php_block(u, pub, '/', '^(.+?\\.php)(/.*)?$')}    }}
+    location ~ \\.php$ {{ return 404; }}
+"""
+            else:
+                php = f"""    location ~ \\.php$ {{
+        {php_block(u, pub, '/', '^(.+?\\.php)(/.*)?$')}    }}
+"""
             out.append(f"""server {{
     listen {PUBLIC_PORT};
     listen 127.0.0.1:10002;
@@ -309,11 +322,9 @@ def nginx_hosts_conf(u, a):
     root {pub};
     index index.php index.html;
     client_max_body_size 40m;
-    location / {{ try_files $uri $uri/ /index.php?$query_string; }}
+{block}    location / {{ try_files $uri $uri/ /index.php?$query_string; }}
     location ~ /\\.(?!well-known) {{ deny all; }}
-    location ~ \\.php$ {{
-        {php_block(u, pub, '/', '^(.+?\\.php)(/.*)?$')}    }}
-}}
+{php}}}
 """)
             continue
         reds = ''.join(f"    location = {r['src']} {{ return {r['code']} {r['dst']}; }}\n" for r in redirects_for(a, s))
