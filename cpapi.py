@@ -241,10 +241,29 @@ def c_password(u, b, ctx):
 
 
 # ---------- files ----------
+def _refresh_auto(u):
+    try:
+        with A.LOCK:
+            a = A.acct(u)
+            auto = [s for s, m in a.get('fw', {}).items() if m == 'auto' and s in a['sites']]
+            if not auto:
+                return
+            now = {s: A.fw_mode(u, a, s) for s in auto}
+            if now != a.get('fw_seen', {}):
+                a['fw_seen'] = now
+                A.apply_account(u)
+                A.save_state()
+    except Exception:
+        pass
+
+
 def _fm(op, fields, timeout=30):
     def h(u, b, ctx):
         kw = {k: b.get(k) for k in fields if k in b}
-        return A.fm(u, op, _timeout=timeout, **kw)
+        r = A.fm(u, op, _timeout=timeout, **kw)
+        if op in ('unzip', 'chunk', 'upload', 'write', 'mkdir', 'delete', 'rename'):
+            _refresh_auto(u)
+        return r
     return h
 
 
@@ -276,7 +295,7 @@ def c_site_delete(u, b, ctx):
 def c_site_mode(u, b, ctx):
     s = S(u, b)
     mode = b.get('mode')
-    if mode not in ('standard', 'laravel', 'root'):
+    if mode not in ('standard', 'laravel', 'root', 'auto'):
         raise A.Err('Unknown mode')
     if mode != 'standard' and not A.BASE_DOMAIN:
         raise A.Err('Laravel mode needs the name.domain address, which is not enabled on this server', 400)
@@ -290,8 +309,8 @@ def c_site_mode(u, b, ctx):
         fw = a.setdefault('fw', {})
         if mode == 'laravel':
             fw[s] = 'laravel'
-        elif mode == 'root':
-            fw[s] = 'root'
+        elif mode in ('root', 'auto'):
+            fw[s] = mode
         else:
             fw.pop(s, None)
         A.apply_account(u)

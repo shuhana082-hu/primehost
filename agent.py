@@ -271,6 +271,20 @@ def redirects_for(a, s):
     return [r for r in a.get('redirects', []) if r['site'] == s]
 
 
+def fw_mode(u, a, s):
+    """'laravel' (public folder), 'root' (index.php at the site root + blocked folders) or None (standard).
+    'auto' looks at where index.php really is."""
+    m = a.get('fw', {}).get(s)
+    if m != 'auto':
+        return m or None
+    d = site_dir(u, s)
+    if os.path.isfile(f'{d}/public/index.php') and not os.path.isfile(f'{d}/index.php'):
+        return 'laravel'
+    if os.path.isfile(f'{d}/index.php') and any(os.path.isdir(f'{d}/{x}') for x in ('app', 'system', 'vendor', 'writable', 'routes', 'bootstrap')):
+        return 'root'
+    return None
+
+
 def nginx_paths_conf(u, a):
     out = []
     for s in a['sites']:
@@ -279,7 +293,7 @@ def nginx_paths_conf(u, a):
             out.append(f"location ^~ /s/{s}/ {{ return 503 'This site is suspended.'; add_header Content-Type text/plain; }}\n"
                        f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
             continue
-        if a.get('fw', {}).get(s) and BASE_DOMAIN:
+        if fw_mode(u, a, s) and BASE_DOMAIN:
             out.append(f"location ^~ /s/{s}/ {{ default_type text/plain; return 404 'This site runs at https://{s}.{BASE_DOMAIN}/'; }}\n"
                        f"location = /s/{s} {{ return 301 /s/{s}/; }}\n")
             continue
@@ -300,7 +314,7 @@ def nginx_hosts_conf(u, a):
     out = []
     for s in a['sites']:
         d = site_dir(u, s)
-        fwm = a.get('fw', {}).get(s)
+        fwm = fw_mode(u, a, s)
         if fwm:
             pub = d + '/public' if fwm == 'laravel' else d
             block = ''
